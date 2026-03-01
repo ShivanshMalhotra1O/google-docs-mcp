@@ -1,15 +1,19 @@
 """
 Google Docs MCP Server
 Exposes Google Docs operations as MCP tools for AI agents.
+Compatible with mcp>=1.0.0
 """
 
-from typing import Any
-
-
 import asyncio
+import os
 from mcp.server import Server
-from mcp.server.stdio import stdio_server
+from mcp.server.sse import SseServerTransport
 from mcp.types import Tool, TextContent
+from starlette.applications import Starlette
+from starlette.routing import Route
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+import uvicorn
 
 from auth.google_auth import get_google_services
 from tools.read import read_document
@@ -19,6 +23,7 @@ from tools.search import list_documents, search_documents
 
 # Initialize the MCP server
 app = Server("google-docs-mcp")
+
 
 @app.list_tools()
 async def list_tools() -> list[Tool]:
@@ -73,7 +78,7 @@ async def list_tools() -> list[Tool]:
                     "mode": {
                         "type": "string",
                         "enum": ["append", "replace"],
-                        "description": "Whether to append to existing content or replace all content. Default: append"
+                        "description": "Whether to append or replace content. Default: append"
                     }
                 },
                 "required": ["document_id", "content"]
@@ -160,10 +165,38 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     return [TextContent(type="text", text=str(result))]
 
 
-async def main():
-    async with stdio_server() as (read_stream, write_stream):
-        await app.run(read_stream, write_stream, app.create_initialization_options())
+# ─── SSE Transport ────────────────────────────────────────────────────────────
 
+sse = SseServerTransport("/messages/")
+
+
+async def handle_sse(request: Request):
+    async with sse.connect_sse(
+        request.scope, request.receive, request._send
+    ) as streams:
+        await app.run(
+            streams[0], streams[1], app.create_initialization_options()
+        )
+
+
+async def health(request: Request):
+    return JSONResponse({"status": "ok", "server": "google-docs-mcp"})
+
+
+starlette_app = Starlette(
+    routes=[
+        Route("/sse", endpoint=handle_sse),
+        Route("/messages/", endpoint=sse.handle_post_message, methods=["POST"]),
+        Route("/health", endpoint=health),
+    ]
+)
+
+
+# ─── Entry Point ──────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    port = int(os.getenv("PORT", 8000))
+    print(f"🚀 Google Docs MCP Server starting on port {port}")
+    print(f"📡 SSE endpoint: /sse")
+    print(f"❤️  Health check: /health")
+    uvicorn.run(starlette_app, host="0.0.0.0", port=port)

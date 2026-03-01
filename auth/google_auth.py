@@ -1,14 +1,18 @@
 """
 Google Authentication
-Handles OAuth 2.0 flow and returns authenticated service clients.
+Uses Service Account for authentication - no browser needed.
+Perfect for remote/server deployments.
 """
 
 import os
+import json
 from pathlib import Path
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
+from dotenv import load_dotenv
+from google.oauth2 import service_account
 from googleapiclient.discovery import build
+
+# Load .env file
+load_dotenv()
 
 # Scopes required for Docs + Drive operations
 SCOPES = [
@@ -16,42 +20,45 @@ SCOPES = [
     "https://www.googleapis.com/auth/drive"
 ]
 
-# File paths
-BASE_DIR = Path(__file__).parent.parent
-CREDENTIALS_FILE = BASE_DIR / "credentials.json"
-TOKEN_FILE = BASE_DIR / "token.json"
-
 
 def get_google_services():
     """
-    Authenticate and return (docs_service, drive_service).
-    On first run, opens a browser for OAuth consent.
-    Subsequent runs use the cached token.json file.
+    Authenticate using Service Account and return (docs_service, drive_service).
+    Supports two modes:
+      1. Local: reads from service-account.json file (path in .env)
+      2. Remote: reads from SERVICE_ACCOUNT_JSON env variable (Railway/Render)
     """
-    creds = None
 
-    # Load existing token if available
-    if TOKEN_FILE.exists():
-        creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
+    # MODE 1: Remote deployment - credentials stored as env variable
+    service_account_json = os.getenv("SERVICE_ACCOUNT_JSON")
+    if service_account_json:
+        # Parse the JSON string from environment variable
+        service_account_info = json.loads(service_account_json)
+        creds = service_account.Credentials.from_service_account_info(
+            service_account_info,
+            scopes=SCOPES
+        )
 
-    # Refresh or re-authenticate if needed
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            if not CREDENTIALS_FILE.exists():
-                raise FileNotFoundError(
-                    f"credentials.json not found at {CREDENTIALS_FILE}\n"
-                    "Please download it from Google Cloud Console and place it in the project root."
-                )
-            flow = InstalledAppFlow.from_client_secrets_file(
-                str(CREDENTIALS_FILE), SCOPES
+    # MODE 2: Local development - credentials stored as file
+    else:
+        service_account_path = os.getenv(
+            "GOOGLE_SERVICE_ACCOUNT_PATH",
+            "./service-account.json"
+        )
+        path = Path(service_account_path)
+
+        if not path.exists():
+            raise FileNotFoundError(
+                f"Service account file not found at {path}\n"
+                "Please either:\n"
+                "  - Set GOOGLE_SERVICE_ACCOUNT_PATH in your .env file\n"
+                "  - Or set SERVICE_ACCOUNT_JSON environment variable for remote deployment"
             )
-            creds = flow.run_local_server(port=8080)
 
-        # Save token for future runs
-        with open(TOKEN_FILE, "w") as token:
-            token.write(creds.to_json())
+        creds = service_account.Credentials.from_service_account_file(
+            str(path),
+            scopes=SCOPES
+        )
 
     docs_service = build("docs", "v1", credentials=creds)
     drive_service = build("drive", "v3", credentials=creds)
